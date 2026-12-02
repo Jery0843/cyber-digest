@@ -41,6 +41,22 @@ export function sanitizeContent(html: string): string {
   return out + text(src.slice(last));
 }
 
+const esc = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => scrubDashes(String(x ?? '')).trim()).filter(Boolean) : []);
+
+// The model returns structured sections; the HTML is built here, so it is always valid and escaped.
+export function buildHtml(sections: unknown): string {
+  if (!Array.isArray(sections)) return '';
+  return sections.map((raw) => {
+    const sec = (raw ?? {}) as { heading?: unknown; paragraphs?: unknown; bullets?: unknown };
+    const heading = scrubDashes(String(sec.heading ?? '')).trim();
+    if (!heading) return '';
+    const paragraphs = strings(sec.paragraphs).map((t) => `<p>${esc(t)}</p>`).join('');
+    const bullets = strings(sec.bullets);
+    return `<h2>${esc(heading)}</h2>${paragraphs}${bullets.length ? `<ul>${bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : ''}`;
+  }).join('');
+}
+
 export function cleanTags(tags: unknown): string[] {
   if (!Array.isArray(tags)) return [];
   const seen = new Set<string>();
@@ -98,8 +114,8 @@ export async function generateContent(env: Env, events: CyberEvent[], type: Post
 
   // Step 2: write only from the facts, only the sections the facts support.
   const plan = sectionPlan(type, sheets);
-  const written = await runJson<{ title?: unknown; summary?: unknown; content?: unknown; tags?: unknown }>(env, WRITER_RULES, buildWriterPrompt(type, plan, sheets), 1800, 0.3);
-  if (!written || typeof written.title !== 'string' || typeof written.content !== 'string' || typeof written.summary !== 'string') {
+  const written = await runJson<{ title?: unknown; summary?: unknown; sections?: unknown; tags?: unknown }>(env, WRITER_RULES, buildWriterPrompt(type, plan, sheets), 1800, 0.3);
+  if (!written || typeof written.title !== 'string' || typeof written.summary !== 'string' || !buildHtml(written.sections)) {
     return { ok: false, reason: 'writer returned malformed JSON' };
   }
   const scores = sheets.map((s) => s.cvss ?? 0);
@@ -110,7 +126,7 @@ export async function generateContent(env: Env, events: CyberEvent[], type: Post
     post: {
       title: scrubDashes(written.title).trim(),
       summary: scrubDashes(written.summary).trim(),
-      content: sanitizeContent(scrubDashes(written.content)).trim(),
+      content: buildHtml(written.sections),
       tags: cleanTags(written.tags),
       confidence_score: Math.max(0, ...scores),
     },

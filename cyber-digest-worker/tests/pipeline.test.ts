@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { CyberEvent } from '../src/types';
 import { sanitizeFacts, richness, type FactSheet } from '../src/generation/facts';
 import { sectionPlan } from '../src/generation/plan';
-import { cleanTags, notWorthPublishing, sanitizeContent, scrubDashes, type GeneratedPost } from '../src/generation/generator';
+import { buildHtml, cleanTags, notWorthPublishing, sanitizeContent, scrubDashes, type GeneratedPost } from '../src/generation/generator';
 import { validateContent } from '../src/generation/validator';
 
 const event = (over: Partial<CyberEvent> = {}): CyberEvent => ({
@@ -94,4 +94,9 @@ test('sanitizer: only allowlisted tags survive, with no attributes', () => {
   assert.equal(clean, '<h2>Title</h2><p>Hi l <code>CVE-1</code></p>');
   assert.ok(!/on\w+=|javascript:|<script|<img|<svg/i.test(clean));
   assert.equal(sanitizeContent('a < b and c > d'), 'a &lt; b and c &gt; d');
+});
+
+test('builder: structured sections become escaped HTML, empty strings are dropped', () => {
+  const html = buildHtml([{ heading: 'What happened', paragraphs: ['A <b>flaw</b> \u2014 serious', '', '  '], bullets: [] }, { heading: 'What to do', paragraphs: [], bullets: ['Upgrade to 7.0.17', ''] }]);
+  assert.equal(html, '<h2>What happened</h2><p>A &lt;b&gt;flaw&lt;/b&gt;, serious</p><h2>What to do</h2><ul><li>Upgrade to 7.0.17</li></ul>');
 });

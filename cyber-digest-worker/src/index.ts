@@ -45,7 +45,13 @@ function pickGroup(events: CyberEvent[], type: PostKind): CyberEvent[] | null {
       byVendor.set(key, [...(byVendor.get(key) ?? []), e]);
     }
     const best = [...byVendor.values()].filter((g) => g.length >= 2).sort((a, b) => b.length - a.length)[0];
-    return best ? best.slice(0, 3) : null;
+    if (best) return best.slice(0, 3);
+    // No shared vendor: fall back to a shared bug class or threat type.
+    const themes = ['sql injection', 'cross-site scripting', 'file upload', 'path traversal', 'buffer overflow', 'deserialization', 'authentication bypass', 'privilege escalation', 'remote code execution', 'denial of service', 'ransomware', 'phishing', 'supply chain', 'wordpress'];
+    const pool = events.slice(0, 25);
+    const byTheme = themes.map((t) => pool.filter((e) => `${e.title} ${e.description}`.toLowerCase().includes(t)));
+    const themed = byTheme.filter((g) => g.length >= 2).sort((a, b) => b.length - a.length)[0];
+    return themed ? themed.slice(0, 3) : null;
   }
   const lead = (type === 'blog' ? events.slice(0, 10).find((e) => e.cve_id) : undefined) ?? events[0];
   const related = lead.cve_id ? events.filter((e) => e.id !== lead.id && e.cve_id === lead.cve_id) : [];

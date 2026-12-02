@@ -15,7 +15,7 @@ export function sectionPlan(type: PostKind, sheets: FactSheet[]): Section[] {
     const plan: Section[] = [{ heading: 'What happened', instruction: 'Two to four sentences: what was disclosed or observed, by whom, and whether it is being exploited. Use what_happened and exploited_in_wild only.' }];
     if (f.affected) plan.push({ heading: 'Who is affected', instruction: 'State the affected products and versions exactly as given in "affected". One short paragraph.' });
     if (f.attack_vector || f.impact) plan.push({ heading: 'How it works', instruction: 'One short paragraph from attack_vector and impact only. Do not describe steps that are not in the facts.' });
-    if (f.fixed_in || f.mitigations.length) plan.push({ heading: 'What to do', instruction: 'A bullet list (<ul><li>) of only the actions in "fixed_in" and "mitigations". Add nothing else.' });
+    if (f.fixed_in || f.mitigations.length) plan.push({ heading: 'What to do', instruction: 'A list in "bullets" of only the actions in "fixed_in" and "mitigations". Add nothing else.' });
     return plan;
   }
   if (type === 'blog') {
@@ -39,21 +39,22 @@ export const WRITER_RULES = `You write for working security people. Be specific,
 
 Rules:
 - Use only the FACTS provided. Every number, version, name and claim must come from them.
-- Write exactly the sections listed, in that order, each as an <h2> with the exact heading text. No other headings, no introduction before the first heading, no conclusion, no "Sources" section.
+- Write exactly the sections listed, in that order, using the exact heading text. No other sections, no introduction, no conclusion, no "Sources" section.
 - Do not add generic security advice (patch regularly, segment networks, monitor logs, defense in depth) unless it is in the facts.
 - Do not use em dashes. Use commas, colons or full stops.
 - No filler or scene-setting ("in today's landscape", "it is important to note"). Every sentence must carry a fact.
 - Length follows the facts. Short is correct when the facts are few.
-- HTML only: <h2>, <p>, <ul>, <li>, <code> for identifiers such as CVE ids and versions, <strong> sparingly.
+- Plain text only inside strings. No HTML, no markdown.
 
 Also return:
 - "title": names the specific product, actor or topic and what happened. Under 90 characters. No hype words.
 - "summary": one or two sentences, 45 words at most, that do not repeat the title.
 - "tags": 3 to 5 specific tags (product, vendor, CVE id, bug class, actor). Never generic tags such as "Cybersecurity" or "Security".
 
-Output JSON: {"title": string, "summary": string, "content": string, "tags": string[]}`;
+Output JSON: {"title": string, "summary": string, "sections": [{"heading": string, "paragraphs": string[], "bullets": string[]}], "tags": string[]}
+Use "bullets" only where a section calls for a list; otherwise leave it []. Never output empty strings.`;
 
 export function buildWriterPrompt(type: PostKind, plan: Section[], sheets: FactSheet[]): string {
-  const sections = plan.map((s, i) => `${i + 1}. <h2>${s.heading}</h2>: ${s.instruction}`).join('\n');
+  const sections = plan.map((s, i) => `${i + 1}. "${s.heading}": ${s.instruction}`).join('\n');
   return `POST TYPE: ${type === 'blog' ? 'explainer' : type === 'article' ? 'analysis' : 'news briefing'}\n\nSECTIONS TO WRITE:\n${sections}\n\nFACTS (JSON):\n${JSON.stringify(sheets.length === 1 ? sheets[0] : sheets, null, 1)}`;
 }
