@@ -22,11 +22,12 @@ const siteUrl = 'https://digest.jerome.co.in';
 
 // ── Security headers ─────────────────────────────────────────────────────────
 // The only inline script is the one-line `js` class toggle below; its hash is pinned here.
+// Google analytics hosts are allowed because Cloudflare Zaraz loads GA on this site.
 const JS_FLAG = "document.documentElement.classList.add('js')";
 const JS_FLAG_HASH = 'sha256-Du+OJKJSbdUgz5nrHeWWINvez6XKDDU/tyj/5c2uvwo=';
 app.use('*', async (c, next) => {
   await next();
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self' '${JS_FLAG_HASH}'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`);
+  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self' '${JS_FLAG_HASH}'; style-src 'self'; img-src 'self' data: https://*.google-analytics.com https://*.g.doubleclick.net https://www.google.com; font-src 'self'; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.g.doubleclick.net https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`);
   c.header('Cache-Control', 'no-cache');
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
