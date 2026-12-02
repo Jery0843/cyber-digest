@@ -93,13 +93,31 @@ function reportsExploitation(post: Post): boolean {
   return /actively exploited|exploited in the wild|known exploited|under active (exploitation|attack)/i.test(`${post.title} ${post.summary}`);
 }
 
-// Post bodies are model-written HTML. Strip anything executable before rendering (CSP is the second layer).
+// Post bodies are model-written HTML. Rebuild them from an allowlist: only these tags survive,
+// all attributes are dropped (links keep an http(s) href), everything else becomes plain text.
+const SAFE_TAGS = new Set(['h2', 'h3', 'h4', 'p', 'ul', 'ol', 'li', 'code', 'pre', 'strong', 'em', 'b', 'i', 'br', 'blockquote', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
+
 function safeHtml(html: string): string {
-  return String(html ?? '')
-    .replace(/<\s*(script|style|iframe|object|embed|link|meta|form)\b[\s\S]*?(<\s*\/\s*\1\s*>|$)/gi, '')
-    .replace(/<\s*(script|style|iframe|object|embed|link|meta|form)\b[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1="#"');
+  const src = String(html ?? '').replace(/<\s*(script|style|iframe|object|embed|svg|math|template|noscript)\b[\s\S]*?(?:<\s*\/\s*\1\s*>|$)/gi, '');
+  const text = (value: string) => value.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const tag = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g;
+  let out = '';
+  let last = 0;
+  for (let m = tag.exec(src); m; m = tag.exec(src)) {
+    out += text(src.slice(last, m.index));
+    last = tag.lastIndex;
+    const name = m[2].toLowerCase();
+    if (!SAFE_TAGS.has(name)) continue;
+    if (m[1]) { out += name === 'br' ? '' : `</${name}>`; continue; }
+    if (name === 'a') {
+      const href = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[3]);
+      const url = (href?.[1] ?? href?.[2] ?? '').trim();
+      out += /^https?:\/\//i.test(url) ? `<a href="${escapeAttr(url)}" rel="noopener noreferrer nofollow" target="_blank">` : '<a>';
+    } else {
+      out += `<${name}>`;
+    }
+  }
+  return out + text(src.slice(last));
 }
 
 // Model-written text can contain em dashes; the house style has none.

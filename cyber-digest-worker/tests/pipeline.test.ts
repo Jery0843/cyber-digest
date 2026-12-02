@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { CyberEvent } from '../src/types';
 import { sanitizeFacts, richness, type FactSheet } from '../src/generation/facts';
 import { sectionPlan } from '../src/generation/plan';
-import { cleanTags, notWorthPublishing, scrubDashes, type GeneratedPost } from '../src/generation/generator';
+import { cleanTags, notWorthPublishing, sanitizeContent, scrubDashes, type GeneratedPost } from '../src/generation/generator';
 import { validateContent } from '../src/generation/validator';
 
 const event = (over: Partial<CyberEvent> = {}): CyberEvent => ({
@@ -86,4 +86,12 @@ test('validator: rejects a rehash of a recent post and filler', () => {
   assert.match(again.reason ?? '', /repeats/);
   const filler = { ...good, content: good.content.replace('A stack-based', "In today's digital landscape, a stack-based") };
   assert.match(validateContent(filler, { plan, grounding, recent: [] }).reason ?? '', /filler/);
+});
+
+test('sanitizer: only allowlisted tags survive, with no attributes', () => {
+  const dirty = '<h2 onclick="x()">Title</h2><p style="a:b">Hi <script>alert(1)</script><img src=x onerror=alert(1)><a href="javascript:alert(1)">l</a> <code>CVE-1</code></p><svg onload=alert(1)></svg>';
+  const clean = sanitizeContent(dirty);
+  assert.equal(clean, '<h2>Title</h2><p>Hi l <code>CVE-1</code></p>');
+  assert.ok(!/on\w+=|javascript:|<script|<img|<svg/i.test(clean));
+  assert.equal(sanitizeContent('a < b and c > d'), 'a &lt; b and c &gt; d');
 });

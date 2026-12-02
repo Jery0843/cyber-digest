@@ -23,6 +23,24 @@ export function scrubDashes(text: string): string {
   return text.replace(/\s*—\s*/g, ', ').replace(/\s+–\s+/g, ', ');
 }
 
+// The writer is only allowed a handful of tags. Rebuild the HTML from that allowlist with no attributes,
+// so nothing executable or surprising is ever stored.
+const WRITER_TAGS = new Set(['h2', 'p', 'ul', 'li', 'code', 'strong']);
+export function sanitizeContent(html: string): string {
+  const src = html.replace(/<\s*(script|style|iframe|object|embed|svg|math|template|noscript)\b[\s\S]*?(?:<\s*\/\s*\1\s*>|$)/gi, '');
+  const text = (value: string) => value.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const tag = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g;
+  let out = '';
+  let last = 0;
+  for (let m = tag.exec(src); m; m = tag.exec(src)) {
+    out += text(src.slice(last, m.index));
+    last = tag.lastIndex;
+    const name = m[2].toLowerCase();
+    if (WRITER_TAGS.has(name)) out += `<${m[1]}${name}>`;
+  }
+  return out + text(src.slice(last));
+}
+
 export function cleanTags(tags: unknown): string[] {
   if (!Array.isArray(tags)) return [];
   const seen = new Set<string>();
@@ -92,7 +110,7 @@ export async function generateContent(env: Env, events: CyberEvent[], type: Post
     post: {
       title: scrubDashes(written.title).trim(),
       summary: scrubDashes(written.summary).trim(),
-      content: scrubDashes(written.content).trim(),
+      content: sanitizeContent(scrubDashes(written.content)).trim(),
       tags: cleanTags(written.tags),
       confidence_score: Math.max(0, ...scores),
     },
