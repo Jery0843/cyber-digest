@@ -13,7 +13,7 @@
   --display:'Fraunces','Iowan Old Style',Georgia,serif;
   --text:'Newsreader',Georgia,'Times New Roman',serif;
   --mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,monospace;
-  --pad:clamp(20px,3.4vw,80px);
+  --pad:clamp(16px,1.4vw,28px);
   --ease:cubic-bezier(.2,.7,.1,1);
 }
 *,*::before,*::after{box-sizing:border-box}
