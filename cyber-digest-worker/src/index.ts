@@ -8,7 +8,8 @@ import { deduplicateEvents } from './pipeline/deduplicate';
 import { rankEvents } from './pipeline/rank';
 import { generateContent } from './generation/generator';
 import { validateContent } from './generation/validator';
-import { savePost, logGeneration, getRecentSourceUrls } from './db/queries';
+import type { PostKind } from './generation/plan';
+import { savePost, logGeneration, getRecentSourceUrls, getRecentPosts } from './db/queries';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Cron Slot Detection
@@ -16,8 +17,8 @@ import { savePost, logGeneration, getRecentSourceUrls } from './db/queries';
 //   "0 2 * * *"  → Morning run  (02:00 UTC / 07:30 IST)
 //   "0 14 * * *" → Evening run  (14:00 UTC / 19:30 IST)
 //
-// Both runs independently produce 3 posts (article + news + blog).
-// The morning run uses events ranked by the standard pipeline.
+// Each run publishes up to three posts (news, explainer, analysis), but only
+// when the sources support them. A thin day publishes fewer posts or none.
 // The evening run re-fetches to catch newly published articles and
 // skips only sources that were already used in a post TODAY.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -29,6 +30,26 @@ function detectCronSlot(event: ScheduledEvent | { cron: string }): CronSlot {
   if (cron === '0 2 * * *') return 'morning';
   if (cron === '0 14 * * *') return 'evening';
   return 'manual'; // Manual trigger via /__scheduled
+}
+
+
+// Chooses the events one post is written from.
+//  news / blog: the best remaining event plus anything about the same CVE (blog prefers a CVE-bearing event).
+//  article:     two or three events about the same vendor, so there is a real pattern to analyse.
+function pickGroup(events: CyberEvent[], type: PostKind): CyberEvent[] | null {
+  if (type === 'article') {
+    const byVendor = new Map<string, CyberEvent[]>();
+    for (const e of events.slice(0, 25)) {
+      const key = e.vendor?.trim().toLowerCase();
+      if (!key) continue;
+      byVendor.set(key, [...(byVendor.get(key) ?? []), e]);
+    }
+    const best = [...byVendor.values()].filter((g) => g.length >= 2).sort((a, b) => b.length - a.length)[0];
+    return best ? best.slice(0, 3) : null;
+  }
+  const lead = (type === 'blog' ? events.slice(0, 10).find((e) => e.cve_id) : undefined) ?? events[0];
+  const related = lead.cve_id ? events.filter((e) => e.id !== lead.id && e.cve_id === lead.cve_id) : [];
+  return [lead, ...related].slice(0, 3);
 }
 
 export default {
@@ -117,58 +138,43 @@ export default {
       const rankedEvents = rankEvents(allEvents);
       console.log(`[Ranking] Top event: "${rankedEvents[0]?.title}" (score: ${(rankedEvents[0] as any)?.rankScore})`);
 
-      // ─── 6. Generate 3 posts (article, news, blog) ────────────────────
+      // ─── 6. Generate posts ─────────────────────────────────────────────
+      // Quality over quota: a day with thin sources publishes fewer posts, or none.
+      const recent = await getRecentPosts(env, 7);
       let remainingEvents = [...rankedEvents];
-      const targetPostTypes = ['article', 'news', 'blog'] as const;
+      const notes: string[] = [];
+      const MAX_TRIES = 4;
 
-      for (const pt of targetPostTypes) {
-        let successForType = false;
-        
-        while (!successForType && remainingEvents.length > 0) {
-           // Take the top event and its related CVE events
-           const candidate = remainingEvents[0];
-           const related = candidate.cve_id 
-             ? remainingEvents.filter(e => e.id !== candidate.id && e.cve_id === candidate.cve_id) 
-             : [];
-           const group = [candidate, ...related];
-           
-           // Remove these from remainingEvents pool
-           remainingEvents = remainingEvents.filter(e => !group.find(g => g.id === e.id));
-           
-           console.log(`[Gen] Attempting ${pt} from ${group.length} events: "${candidate.title}"`);
-           const generated = await generateContent(env, group, pt);
-           
-           if (generated) {
-             const validation = validateContent(generated, group, pt);
-             if (validation.isValid) {
-               const success = await savePost(env, { ...generated, type: pt }, group);
-               if (success) {
-                 postsCreated++;
-                 successForType = true;
-                 console.log(`[Gen] ✓ Published ${pt} post: "${generated.title}"`);
-               } else {
-                 console.error(`[Gen] ✗ Failed to save ${pt} post to database.`);
-               }
-             } else {
-               console.warn(`[Gen] ✗ Validation failed for ${pt}: ${validation.reason}. Trying next topic...`);
-             }
-           } else {
-             console.warn(`[Gen] ✗ AI failed to generate content for ${pt}. Trying next topic...`);
-           }
-        }
-        
-        if (!successForType) {
-           console.warn(`[Gen] ⚠ Exhausted all events without successfully generating a ${pt} post.`);
+      for (const type of ['news', 'blog', 'article'] as PostKind[]) {
+        let tries = 0;
+        while (tries < MAX_TRIES && remainingEvents.length > 0) {
+          const group = pickGroup(remainingEvents, type);
+          if (!group) { notes.push(`${type}: no suitable group`); break; }
+          tries++;
+          remainingEvents = remainingEvents.filter((e) => !group.some((g) => g.id === e.id));
+
+          console.log(`[Gen] ${type} try ${tries}: ${group.length} event(s), lead "${group[0].title}"`);
+          const outcome = await generateContent(env, group, type);
+          if (!outcome.ok) { notes.push(`${type}: ${outcome.reason}`); console.warn(`[Gen] skip: ${outcome.reason}`); continue; }
+
+          const verdict = validateContent(outcome.post, { plan: outcome.plan, grounding: outcome.grounding, recent });
+          if (!verdict.isValid) { notes.push(`${type}: ${verdict.reason}`); console.warn(`[Gen] rejected: ${verdict.reason}`); continue; }
+
+          if (await savePost(env, { ...outcome.post, type }, group)) {
+            postsCreated++;
+            recent.push({ title: outcome.post.title, content: outcome.post.content });
+            console.log(`[Gen] published ${type}: "${outcome.post.title}"`);
+            break;
+          }
+          notes.push(`${type}: database save failed`);
         }
       }
 
       // ─── 7. Final log ──────────────────────────────────────────────────
-      const status = postsCreated === 3 ? 'success' : (postsCreated > 0 ? 'partial' : 'failure');
-      const errorMsg = postsCreated === 0 ? 'All generations failed or were rejected by validator' : null;
-      await logGeneration(env, status, postsCreated, errorMsg);
-      console.log(`══════════════════════════════════════════════════════════════`);
-      console.log(`Run complete: slot=${slot} | posts=${postsCreated}/3 | status=${status}`);
-      console.log(`══════════════════════════════════════════════════════════════`);
+      const status = postsCreated > 0 ? 'success' : 'skipped';
+      await logGeneration(env, status, postsCreated, notes.length ? notes.join('; ').slice(0, 900) : null);
+      console.log(`Run complete: slot=${slot} | posts=${postsCreated} | status=${status}`);
+      for (const n of notes) console.log(`  note: ${n}`);
 
     } catch (err: any) {
       console.error('Fatal error during scheduled execution:', err);

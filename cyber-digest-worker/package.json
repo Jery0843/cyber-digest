@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "esbuild tests/pipeline.test.ts --bundle --platform=node --format=esm --packages=external --outfile=.test-build/pipeline.test.mjs --log-level=warning && node --test .test-build/pipeline.test.mjs"
   },
   "keywords": [],
   "author": "",

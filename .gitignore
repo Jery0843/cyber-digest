@@ -82,3 +82,4 @@ dist/
 # OS Files
 .DS_Store
 Thumbs.db
+cyber-digest-worker/.test-build/

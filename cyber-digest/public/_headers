@@ -1,0 +1,8 @@
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+/site.js
+  Cache-Control: no-cache
+/styles/*
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-store

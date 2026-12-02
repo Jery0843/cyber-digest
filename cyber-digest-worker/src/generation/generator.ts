@@ -1,95 +1,100 @@
-import type { Env, CyberEvent } from '../types';
-import { NEWS_PROMPT, BLOG_PROMPT, ARTICLE_PROMPT, buildSourceDataString } from './prompts';
+import type { CyberEvent, Env } from '../types';
+import { runJson } from './ai';
+import { extractFacts, richness, sourceText, type FactSheet } from './facts';
+import { buildWriterPrompt, sectionPlan, WRITER_RULES, type PostKind, type Section } from './plan';
 
-export interface GeneratedContent {
+export interface GeneratedPost {
   title: string;
   summary: string;
   content: string;
   tags: string[];
+  /** Severity score shown on the site. Comes from feed CVSS data only; 0 means "not rated". */
   confidence_score: number;
 }
 
-// Ensure we use a model that supports structured JSON output and large context
-const MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
+export type Outcome =
+  | { ok: true; post: GeneratedPost; plan: Section[]; grounding: string }
+  | { ok: false; reason: string };
 
-export async function generateContent(env: Env, events: CyberEvent[], type: 'news' | 'blog' | 'article'): Promise<GeneratedContent | null> {
-  if (!events || events.length === 0) return null;
+const GENERIC_TAGS = new Set(['cybersecurity', 'security', 'infosec', 'cyber', 'news', 'technology', 'vulnerability', 'threat', 'hacking']);
 
-  let systemPrompt = '';
-  let maxTokens = 500;
+// House style: no em dashes anywhere. Commas read better than a dash the model chose.
+export function scrubDashes(text: string): string {
+  return text.replace(/\s*—\s*/g, ', ').replace(/\s+–\s+/g, ', ');
+}
 
-  switch (type) {
-    case 'news':
-      systemPrompt = NEWS_PROMPT;
-      maxTokens = 2000;
-      break;
-    case 'blog':
-      systemPrompt = BLOG_PROMPT;
-      maxTokens = 4000;
-      break;
-    case 'article':
-      systemPrompt = ARTICLE_PROMPT;
-      maxTokens = 6000;
-      break;
+export function cleanTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of tags) {
+    const tag = scrubDashes(String(t ?? '')).replace(/^#/, '').trim();
+    const key = tag.toLowerCase();
+    if (!tag || tag.length > 32 || GENERIC_TAGS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
   }
+  return out.slice(0, 5);
+}
 
-  const userPrompt = buildSourceDataString(events);
-
-  console.log(`Generating ${type} with ${events.length} sources using ${MODEL}`);
-
-  // Retry logic for malformed JSON
-  let attempts = 0;
-  const maxAttempts = 3;
-
-  while (attempts < maxAttempts) {
-    attempts++;
-    try {
-      const response = await env.AI.run(MODEL, {
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ],
-        max_tokens: maxTokens,
-        temperature: 0.2,
-        response_format: { type: "json_object" }
-      });
-
-      console.log('Workers AI raw response type:', typeof response);
-      console.log('Workers AI raw response keys:', response ? Object.keys(response) : 'null');
-      console.log('Workers AI raw response:', JSON.stringify(response));
-
-      let parsed: GeneratedContent;
-
-      if (response && typeof response === 'object') {
-        const aiResp = (response as any).response;
-        if (aiResp && typeof aiResp === 'object') {
-          parsed = aiResp;
-        } else if (typeof aiResp === 'string') {
-          let cleanStr = aiResp.replace(/```json/g, '').replace(/```/g, '').trim();
-          parsed = JSON.parse(cleanStr);
-        } else {
-          throw new Error('Unexpected response format from Workers AI');
-        }
-      } else if (typeof response === 'string') {
-        let cleanStr = response.replace(/```json/g, '').replace(/```/g, '').trim();
-        parsed = JSON.parse(cleanStr);
-      } else {
-        throw new Error('Unexpected response format from Workers AI');
-      }
-
-      // Basic structural validation
-      if (!parsed.title || !parsed.content || !parsed.summary || typeof parsed.confidence_score !== 'number') {
-        throw new Error('JSON missing required fields');
-      }
-
-      return parsed;
-    } catch (error) {
-      console.error(`Generation attempt ${attempts} failed:`, error);
-      if (attempts >= maxAttempts) {
-        return null;
-      }
-    }
+// Decides whether the facts can carry a post of this type. Returns a reason when they cannot.
+export function notWorthPublishing(type: PostKind, sheets: FactSheet[]): string | null {
+  const usable = sheets.filter((s) => s.relevant && s.what_happened.length >= 40);
+  if (type === 'news') {
+    const f = sheets[0];
+    if (!f.relevant) return 'sources are not about a security event';
+    if (f.what_happened.length < 60) return 'sources too thin to say what happened';
+    if (richness(f) < 2) return `only ${richness(f)} concrete fact(s) available`;
+  } else if (type === 'blog') {
+    const f = sheets[0];
+    if (!f.relevant || f.kind !== 'vulnerability') return 'not a vulnerability, so no explainer';
+    if (!f.attack_vector && !f.impact) return 'sources do not say how the flaw works or what it allows';
+    if (richness(f) < 3) return `only ${richness(f)} concrete fact(s) available`;
+  } else if (usable.length < 2) {
+    return 'fewer than two usable items for an analysis';
   }
-
   return null;
+}
+
+export async function generateContent(env: Env, events: CyberEvent[], type: PostKind): Promise<Outcome> {
+  if (!events.length) return { ok: false, reason: 'no events' };
+
+  // Step 1: extract facts. For an analysis, each item gets its own sheet.
+  let sheets: FactSheet[];
+  if (type === 'article') {
+    const found: FactSheet[] = [];
+    for (const e of events.slice(0, 3)) {
+      const s = await extractFacts(env, [e]);
+      if (s) found.push(s);
+    }
+    sheets = found.filter((s) => s.relevant && s.what_happened.length >= 40);
+  } else {
+    const s = await extractFacts(env, events);
+    if (!s) return { ok: false, reason: 'fact extraction failed' };
+    sheets = [s];
+  }
+  if (!sheets.length) return { ok: false, reason: 'no usable facts extracted' };
+
+  const reason = notWorthPublishing(type, sheets);
+  if (reason) return { ok: false, reason };
+
+  // Step 2: write only from the facts, only the sections the facts support.
+  const plan = sectionPlan(type, sheets);
+  const written = await runJson<{ title?: unknown; summary?: unknown; content?: unknown; tags?: unknown }>(env, WRITER_RULES, buildWriterPrompt(type, plan, sheets), 1800, 0.3);
+  if (!written || typeof written.title !== 'string' || typeof written.content !== 'string' || typeof written.summary !== 'string') {
+    return { ok: false, reason: 'writer returned malformed JSON' };
+  }
+  const scores = sheets.map((s) => s.cvss ?? 0);
+  return {
+    ok: true,
+    plan,
+    grounding: sourceText(events.slice(0, 3)),
+    post: {
+      title: scrubDashes(written.title).trim(),
+      summary: scrubDashes(written.summary).trim(),
+      content: scrubDashes(written.content).trim(),
+      tags: cleanTags(written.tags),
+      confidence_score: Math.max(0, ...scores),
+    },
+  };
 }

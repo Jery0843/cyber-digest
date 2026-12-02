@@ -1,4 +1,5 @@
 import type { Env } from '../types';
+import { MODEL } from '../generation/ai';
 
 export async function savePost(env: Env, post: any, sourceEvents: any[]) {
   const { title, type, summary, content, confidence_score, tags } = post;
@@ -6,7 +7,7 @@ export async function savePost(env: Env, post: any, sourceEvents: any[]) {
   
   // Get primary event date from first source if available
   const eventDate = sourceEvents.length > 0 ? sourceEvents[0].event_date : null;
-  const model = '@cf/meta/llama-4-scout-17b-16e-instruct';
+  const model = MODEL;
 
   try {
     // 1. Insert post
@@ -77,5 +78,18 @@ export async function getRecentSourceUrls(env: Env): Promise<Set<string>> {
   } catch (err) {
     console.error('Failed to get recent source URLs:', err);
     return new Set();
+  }
+}
+
+// Titles and bodies of recent posts, so the validator can reject repetition.
+export async function getRecentPosts(env: Env, days = 7): Promise<{ title: string; content: string }[]> {
+  try {
+    const results = await env.DB.prepare(
+      `SELECT title, content FROM posts WHERE published_at > datetime('now', ?) ORDER BY published_at DESC LIMIT 60`
+    ).bind(`-${days} days`).all<{ title: string; content: string }>();
+    return results.results ?? [];
+  } catch (err) {
+    console.error('Failed to load recent posts:', err);
+    return [];
   }
 }
